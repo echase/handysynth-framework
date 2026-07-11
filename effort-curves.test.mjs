@@ -58,7 +58,33 @@ test('invisible point coasts — no phantom onset on reappear-in-place', () => {
   assert.equal(out.onsets.length, 0);
 });
 
-test('version bumped', () => assert.equal(EFFORT_CURVES_VERSION, '0.2.0'));
+test('non-finite coordinate does not poison energy', () => {
+  const ec = new EffortCurves(['a']);
+  let now = 0, out;
+  for (let i = 0; i < 30; i++) { now += 33; out = ec.feed({ a: pt(0.5, 0.5) }, now); }
+  now += 33; ec.feed({ a: { x: NaN, y: 0.5, visible: true } }, now);
+  for (let i = 0; i < 30; i++) { now += 33; out = ec.feed({ a: pt(0.5, 0.5) }, now); }
+  assert.ok(Number.isFinite(out.energy), `energy poisoned: ${out.energy}`);
+});
+
+test('backwards timestamp does not produce negative stillness', () => {
+  // Move first (energy above stillThresh so _stillSince only anchors LATE, at a
+  // large timestamp), then hold still, then restart the clock origin. A raw
+  // absolute-clock read (now - _stillSince) goes negative on the first post-reset
+  // frame — this reproduces the finding; a stationary-throughout sequence would
+  // anchor _stillSince early and never expose it.
+  const ec = new EffortCurves(['a']);
+  let now = 0, out;
+  for (let i = 0; i < 40; i++) { now += 33; out = ec.feed({ a: pt(0.5 + 0.15 * Math.sin(i * 0.5), 0.5) }, now); }
+  for (let i = 0; i < 45; i++) { now += 33; out = ec.feed({ a: pt(0.5, 0.5) }, now); }
+  now = 0; // clock origin restart (per-gesture reset); _stillSince now holds a large stamp
+  let minStill = Infinity;
+  for (let i = 0; i < 30; i++) { now += 33; out = ec.feed({ a: pt(0.5, 0.5) }, now); minStill = Math.min(minStill, out.stillness); }
+  assert.ok(minStill >= 0, `negative stillness after clock reset: ${minStill}`);
+  assert.ok(Number.isFinite(out.energy));
+});
+
+test('version bumped', () => assert.equal(EFFORT_CURVES_VERSION, '0.2.1'));
 
 function drive(od, fn, ms, dt = 16.7) {
   let out;

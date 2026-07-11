@@ -18,7 +18,7 @@
  *   // f = { points: {name: {speed, vx, vy}}, energy, smoothness,
  *   //       stillness, onsets: [{point, mag}] }
  */
-export const EFFORT_CURVES_VERSION = '0.2.0';
+export const EFFORT_CURVES_VERSION = '0.2.1';
 
 const DEFAULTS = {
   emaSpeed:    0.3,    // per-point speed EMA factor
@@ -48,6 +48,22 @@ export class EffortCurves {
     // Per-frame model, intentionally NOT time-normalized: vx/vy/speed are raw
     // position deltas per feed() call, assuming a fixed-cadence tracking loop.
     // dt is reserved for a future time-normalized mode and unused today.
+    //
+    // Clock guard: callers may restart their timestamp origin (per-gesture) or
+    // repeat a stamp. The absolute-clock reads below — onset cooldown
+    // (now - s.lastOnset) and the stillness ramp (now - _stillSince) — run
+    // backwards on such a reset, suppressing onsets and producing negative
+    // stillness. On a non-positive or non-finite step, re-anchor and skip
+    // integration this frame rather than integrating a bogus interval.
+    if (this._lastNow !== null) {
+      const step = now - this._lastNow;
+      if (!Number.isFinite(step) || step <= 0) {
+        if (Number.isFinite(now)) this._lastNow = now;
+        this._stillSince = null;                                     // re-anchor stillness
+        for (const s of this.pts.values()) s.lastOnset = -Infinity;  // re-arm onsets
+        return this._blankOut();
+      }
+    }
     const dt = this._lastNow === null ? 33 : Math.max(1, now - this._lastNow);
     this._lastNow = now;
     const onsets = [];
@@ -55,8 +71,10 @@ export class EffortCurves {
 
     for (const [name, s] of this.pts) {
       const p = points[name];
-      if (!p || p.visible === false) {
-        // Coast: hold position, bleed speed, re-arm cleanly on reappear
+      if (!p || p.visible === false || !Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+        // Coast: hold position, bleed speed, re-arm cleanly on reappear. A
+        // non-finite coordinate is treated as not-visible for this frame so
+        // NaN never enters vx/vy/speed and poisons the energy EMA forever.
         s.speed *= 0.8; s.seen = false;
         continue;
       }
@@ -100,6 +118,16 @@ export class EffortCurves {
       points_out[name] = { speed: s.speed, vx: s.vx, vy: s.vy };
     return { points: points_out, energy: this.energy,
              smoothness: this.smoothness, stillness: this.stillness, onsets };
+  }
+
+  // Output shape for a skipped frame (clock reset): current aggregate state,
+  // per-point speed held, no fresh onsets.
+  _blankOut() {
+    const points_out = {};
+    for (const [name, s] of this.pts)
+      points_out[name] = { speed: s.speed, vx: s.vx, vy: s.vy };
+    return { points: points_out, energy: this.energy,
+             smoothness: this.smoothness, stillness: this.stillness, onsets: [] };
   }
 }
 
