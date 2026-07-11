@@ -1,5 +1,5 @@
 /**
- * HandySynth Core Platform v1.1
+ * HandySynth Core Platform v1.2
  *
  * Reusable hand-tracking → gesture → audio/visual pipeline.
  * Variants implement the callback interface to build instruments.
@@ -267,9 +267,14 @@ export class HandySynth {
     // The _startCalled guard prevents double-fire when all three events land.
     const overlayEl = domRefs.overlayEl;
     if (overlayEl) {
-      overlayEl.addEventListener('touchend', (e) => { e.preventDefault(); this._start(overlayEl); }, { once: true, passive: false });
-      overlayEl.addEventListener('pointerup', () => this._start(overlayEl), { once: true });
-      overlayEl.addEventListener('click',    () => this._start(overlayEl), { once: true });
+      // Persistent start handler (NOT once:true): a blocked-audio attempt
+      // re-shows the overlay and must stay tappable. The _startCalled guard
+      // absorbs the multi-event double-fire; listeners are retired only on a
+      // SUCCESSFUL start (in _start).
+      this._startHandler = (e) => { if (e.cancelable) e.preventDefault(); this._start(overlayEl); };
+      overlayEl.addEventListener('touchend', this._startHandler, { passive: false });
+      overlayEl.addEventListener('pointerup', this._startHandler);
+      overlayEl.addEventListener('click',    this._startHandler);
     }
 
     // Resize
@@ -281,6 +286,12 @@ export class HandySynth {
   destroy() {
     this._running = false;
     window.removeEventListener('resize', this._onResize);
+    // Stop the camera MediaStream so the webcam hardware/recording light turns
+    // off — closing the AudioContext alone leaves the stream live.
+    if (this._videoEl && this._videoEl.srcObject) {
+      this._videoEl.srcObject.getTracks().forEach(t => t.stop());
+      this._videoEl.srcObject = null;
+    }
     if (this._audioCtx) this._audioCtx.close();
     if (this.variant.onDestroy) this.variant.onDestroy();
   }
@@ -301,6 +312,13 @@ export class HandySynth {
       this._startCalled = false;
       if (overlayEl) overlayEl.classList.remove('hidden');
       return;
+    }
+
+    // Audio is running for good — the overlay stays hidden; retire its start
+    // listeners so they can't re-fire.
+    if (overlayEl && this._startHandler) {
+      for (const evt of ['touchend', 'pointerup', 'click'])
+        overlayEl.removeEventListener(evt, this._startHandler);
     }
 
     // 2. Notify variant
@@ -478,10 +496,26 @@ export class HandySynth {
     const activeKeys = new Set();
 
     if (this._currentHands) {
+      // Assign the octave role by ON-SCREEN X position, not MediaPipe's
+      // handedness label. The video is displayed mirrored (scaleX(-1)) but
+      // MediaPipe consumes the raw, un-mirrored frame, so its Left/Right label
+      // is inverted and would bind leftOctaveShift/rightOctaveShift to the wrong
+      // hand. On-screen X is (1 - rawX); the smaller value is the user's left
+      // hand. Single hand → corrected (inverted) label. Roles by position, per
+      // concerns/two-hand-role-stability.md. (label/key/payload.hand keep the
+      // raw MP label — their re-keying is a separate follow-up.)
+      const hs = this._currentHands;
+      if (hs.length >= 2) {
+        const onScreenX = h => 1 - h.landmarks[0].x;   // wrist, mirror-corrected
+        [...hs].sort((a, b) => onScreenX(a) - onScreenX(b))
+               .forEach((h, i) => { h._octaveIsLeft = (i === 0); });
+      } else {
+        hs[0]._octaveIsLeft = (hs[0].label === 'Right'); // MP 'Right' = user's left
+      }
+
       this._currentHands.forEach(hand => {
         const lms   = hand.landmarks;
         const label = hand.label;
-        const isLeft = label === 'Left';
         const depth  = hand.depth;
 
         FINGER_TIPS.forEach((tipIdx, fi) => {
@@ -491,7 +525,7 @@ export class HandySynth {
 
           // Pitch mapping
           const rawX = this.opts.reversePitch ? (1 - tip.x) : tip.x;
-          const octShift = isLeft ? this.opts.leftOctaveShift : this.opts.rightOctaveShift;
+          const octShift = hand._octaveIsLeft ? this.opts.leftOctaveShift : this.opts.rightOctaveShift;
           const freq = xToFreq(rawX, this.currentScale, this.rootFreq, octShift);
           const vol  = Math.max(0.05, Math.min(1, (1 - tip.y) * 1.3));
 

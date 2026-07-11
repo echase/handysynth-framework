@@ -1,5 +1,26 @@
 # HandySynth Changelog
 
+## v1.2 — 2026-07-11
+
+### Fixes (audit 2026-07-11)
+
+- **Camera stopped on destroy** — `destroy()` now stops the getUserMedia
+  MediaStream tracks and clears `srcObject`, so the webcam hardware and its
+  recording indicator turn off. Previously only the AudioContext was closed and
+  the stream stayed live (accumulating on a remounting single-page shell).
+- **Live audio-blocked retry** — the start-overlay listeners are no longer
+  `{once:true}`; a single persistent handler serves `touchend`/`pointerup`/
+  `click`, the existing `_startCalled` guard absorbs the multi-event double-fire,
+  and the listeners are removed only on a successful start. The "Audio blocked —
+  tap again" path is now actually retryable on iOS silent mode.
+- **Positional hand-octave roles** — `leftOctaveShift`/`rightOctaveShift` are now
+  assigned by on-screen X position (mirror-corrected), not the raw MediaPipe
+  handedness label. The display is mirrored but MediaPipe reads the un-mirrored
+  frame, so its label is inverted and bound the octave shift to the wrong hand.
+  Single-hand falls back to the corrected (inverted) label. Per
+  `concerns/two-hand-role-stability.md`. `hand.label`/pinch keys/payload keep the
+  raw label unchanged (their re-keying is a separate follow-up).
+
 ## v1.1 — 2026-05-29
 
 ### Fixes
