@@ -1,5 +1,22 @@
 # Lumini — Changelog
 
+## v0.2.1 — 2026-07-11
+
+Resource-lifecycle fixes (audit 2026-07-11).
+
+- Dispose GL objects on resize. `initFramebuffers` is the live resize path
+  (`resizeSim`/`resizeDye` are dead), so it now `disposeFBO`s the previous
+  divergence/curl/pressure/mcVelTemp before recreating; `initBloomFramebuffers`
+  disposes the old `bloom` and every `bloomFramebuffers[]` element before
+  clearing; `initSunraysFramebuffers` disposes the old sunrays/sunraysTemp.
+  `resizeFBO` deletes its copied-out source and `resizeDoubleFBO` deletes the
+  old write buffer — previously every window/orientation resize leaked GPU
+  memory toward context loss.
+- Silence intentional teardown. `destroy()` now nulls the `onContextLost`
+  callback and removes the named `webglcontextlost` listener before calling
+  `loseContext()`, so an intentional unmount no longer fires the host's
+  context-lost recovery path as if the GPU had crashed.
+
 ## v0.2.0 — 2026-07-10
 
 Sound-gated medium retune (spec `2026-07-10-lumini-musical-dynamics-design`).

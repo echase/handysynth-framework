@@ -15,7 +15,7 @@
  * Lumora v0.35b. MacCormack advection dropped in v1.
  */
 
-export const LUMINI_VERSION = '0.2.0';
+export const LUMINI_VERSION = '0.2.1';
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
@@ -961,11 +961,18 @@ function initFramebuffers () {
     else
         velocity = resizeDoubleFBO(velocity, simRes.width, simRes.height, rg.internalFormat, rg.format, texType, filtering);
 
+    // Dispose the previous single/double FBOs before recreating — this is the
+    // live resize path (resizeSim/resizeDye below are dead), so without these
+    // deletes every resize leaks divergence/curl/pressure/mcVelTemp GL objects.
+    if (divergence) disposeFBO(divergence);
     divergence = createFBO      (simRes.width, simRes.height, r.internalFormat, r.format, texType, gl.NEAREST);
+    if (curl) disposeFBO(curl);
     curl       = createFBO      (simRes.width, simRes.height, r.internalFormat, r.format, texType, gl.NEAREST);
+    if (pressure) { disposeFBO(pressure.read); disposeFBO(pressure.write); }
     pressure   = createDoubleFBO(simRes.width, simRes.height, r.internalFormat, r.format, texType, gl.NEAREST);
 
     // Viscosity-solver scratch buffer — recreated on resize like divergence/curl
+    if (mcVelTemp) disposeFBO(mcVelTemp);
     mcVelTemp  = createFBO(simRes.width, simRes.height, rg.internalFormat, rg.format, texType, filtering);
 
     initBloomFramebuffers();
@@ -979,8 +986,10 @@ function initBloomFramebuffers () {
     const rgba = ext.formatRGBA;
     const filtering = ext.supportLinearFiltering ? gl.LINEAR : gl.NEAREST;
 
+    if (bloom) disposeFBO(bloom);
     bloom = createFBO(res.width, res.height, rgba.internalFormat, rgba.format, texType, filtering);
 
+    for (const fb of bloomFramebuffers) disposeFBO(fb);
     bloomFramebuffers.length = 0;
     for (let i = 0; i < config.BLOOM_ITERATIONS; i++)
     {
@@ -1001,7 +1010,9 @@ function initSunraysFramebuffers () {
     const r = ext.formatR;
     const filtering = ext.supportLinearFiltering ? gl.LINEAR : gl.NEAREST;
 
+    if (sunrays) disposeFBO(sunrays);
     sunrays     = createFBO(res.width, res.height, r.internalFormat, r.format, texType, filtering);
+    if (sunraysTemp) disposeFBO(sunraysTemp);
     sunraysTemp = createFBO(res.width, res.height, r.internalFormat, r.format, texType, filtering);
 }
 
@@ -1104,6 +1115,7 @@ function resizeFBO (target, w, h, internalFormat, format, type, param) {
     copyProgram.bind();
     gl.uniform1i(copyProgram.uniforms.uTexture, target.attach(0));
     blit(newFBO);
+    disposeFBO(target); // old buffer copied out; delete it so resize doesn't leak
     return newFBO;
 }
 
@@ -1111,6 +1123,7 @@ function resizeDoubleFBO (target, w, h, internalFormat, format, type, param) {
     if (target.width == w && target.height == h)
         return target;
     target.read = resizeFBO(target.read, w, h, internalFormat, format, type, param);
+    disposeFBO(target.write); // back buffer is transient — delete before reassigning
     target.write = createFBO(w, h, internalFormat, format, type, param);
     target.width = w;
     target.height = h;
@@ -1560,11 +1573,12 @@ export const Lumini = {
     // Context loss: the sim is unrecoverable mid-loss, so stop ticking and
     // hand off to the host via the (re)assignable onContextLost callback.
     let onContextLost = opts.onContextLost || null;
-    canvas.addEventListener('webglcontextlost', (e) => {
+    const handleContextLost = (e) => {
       e.preventDefault();
       cancelAnimationFrame(raf);
       if (onContextLost) onContextLost();
-    });
+    };
+    canvas.addEventListener('webglcontextlost', handleContextLost);
 
     // pause/resume write the LIVE config (liveConfig === fluid.config, the
     // object createFluid's internal closures actually read) — mount's own
@@ -1629,6 +1643,11 @@ export const Lumini = {
       destroy() {
         cancelAnimationFrame(raf); ro.disconnect();
         document.removeEventListener('visibilitychange', onVisibilityChange);
+        // Intentional teardown must be silent: drop the host callback and the
+        // context-lost listener before forcing loseContext(), so the host's
+        // onContextLost recovery path does not fire as if the GPU had crashed.
+        onContextLost = null;
+        canvas.removeEventListener('webglcontextlost', handleContextLost);
         fluid.gl.getExtension('WEBGL_lose_context')?.loseContext();
         canvas.remove();
       },
