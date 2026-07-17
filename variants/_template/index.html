@@ -34,11 +34,13 @@
   ═══════════════════════════════════════════════════════════════════════
 -->
 <style>
-  /* === CHASSIS STYLES — polish-floor chrome. Theme freely (colors, fonts),
-     but keep the POLISH-15 contrast floors: labels/status ≥ 0.5, titles
-     ≥ 0.6, secondary ≥ 0.4. DOM chrome sits above the canvas, so the
-     canvas veil does not stack with these opacities (VARIANT-POLISH §15). */
+  /* ─── Chassis styles ───
+     Polish-floor chrome. Theme freely (colors, fonts), but keep the
+     POLISH-15 contrast floors: labels/status ≥ 0.5, titles ≥ 0.6,
+     secondary ≥ 0.4. DOM chrome sits above the canvas, so the canvas
+     veil does not stack with these opacities (VARIANT-POLISH §15). */
 
+  /* --- reset & base --- */
   * { margin:0; padding:0; box-sizing:border-box }
 
   body {
@@ -58,6 +60,7 @@
   #tweaks-gear, #tweaks-panel button, #tweaks-panel input, #tweaks-panel label,
   #help-badge, #help-close { cursor: pointer; }
 
+  /* --- video / canvas stage --- */
   #videoEl {
     position: absolute; width: 100%; height: 100%;
     object-fit: cover; transform: scaleX(-1);
@@ -67,7 +70,8 @@
 
   #canvas { position: absolute; width: 100%; height: 100%; }
 
-  /* On-screen version chrome — house convention (pulling-cliff precedent).
+  /* ─── Version chrome & status ───
+     On-screen version chrome — house convention (pulling-cliff precedent).
      Monotonic vMAJOR.MINORb; never reuse a number (ADR 009). */
   #title-block { position: absolute; top: 14px; left: 18px; z-index: 15; }
   #title { font-size: 13px; letter-spacing: 0.3em; opacity: 0.7; text-transform: uppercase; }
@@ -81,7 +85,8 @@
     z-index: 10;
   }
 
-  /* POLISH-13: toast — auto-dismissing, never blocks interaction */
+  /* ─── Toast (POLISH-13) ───
+     Auto-dismissing, never blocks interaction */
   #toast {
     position: absolute; top: 14%; left: 50%;
     transform: translate(-50%, -8px);
@@ -94,7 +99,8 @@
   }
   #toast.visible { opacity: 0.85; transform: translate(-50%, 0); }
 
-  /* Start overlay — required for AudioContext + camera (trusted gesture) */
+  /* ─── Start overlay ───
+     Required for AudioContext + camera (trusted gesture) */
   #start-overlay {
     position: absolute; inset: 0; z-index: 100;
     display: flex; flex-direction: column;
@@ -107,7 +113,8 @@
   #start-overlay h1 { font-size: 24px; letter-spacing: 0.3em; opacity: 0.7; margin-bottom: 10px; }
   #start-overlay p { font-size: 12px; opacity: 0.45; } /* POLISH-15: ≥0.4 secondary floor */
 
-  /* POLISH-06: pause overlay — DOM, sits above the frozen canvas */
+  /* ─── Pause overlay (POLISH-06) ───
+     DOM, sits above the frozen canvas */
   #pause-overlay {
     position: absolute; inset: 0; z-index: 90;
     display: none; flex-direction: column; align-items: center; justify-content: center;
@@ -118,7 +125,8 @@
   #pause-overlay .pause-text { font-size: 22px; letter-spacing: 0.35em; opacity: 0.75; margin-bottom: 8px; }
   #pause-overlay .pause-sub { font-size: 11px; opacity: 0.5; letter-spacing: 0.08em; text-transform: uppercase; }
 
-  /* POLISH-07: help — full-viewport, ≥16pt floor, scrollable, X/Esc/backdrop/any-key */
+  /* ─── Help overlay & badge (POLISH-07) ───
+     Full-viewport, ≥16pt floor, scrollable, X/Esc/backdrop/any-key */
   #help-overlay {
     display: none; position: absolute; inset: 0; z-index: 200; overflow-y: auto;
     align-items: flex-start; justify-content: center;
@@ -153,7 +161,8 @@
   }
   #help-badge:hover { transform: scale(1.1); opacity: 1; box-shadow: 0 0 18px rgba(255,215,0,0.35); }
 
-  /* POLISH-04: settings row — DOM chrome, fades on mouse idle */
+  /* ─── Settings row (POLISH-04) ───
+     DOM chrome, fades on mouse idle */
   #settings-row {
     position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
     z-index: 15; display: flex; align-items: center; gap: 14px;
@@ -172,8 +181,9 @@
   .ui-hideable { transition: opacity 0.6s ease; }
   .ui-hidden { opacity: 0; pointer-events: none; }
 
-  /* Tweaks panel (attune.v1) — gear lower-left; gear joins the idle-fade
-     system, the panel does NOT (must stay visible mid-adjustment). */
+  /* ─── Tweaks panel (attune.v1) ───
+     Gear lower-left; gear joins the idle-fade system, the panel does
+     NOT (must stay visible mid-adjustment). */
   #tweaks-gear {
     position: absolute; bottom: 16px; left: 16px; z-index: 82;
     width: 48px; height: 48px; border-radius: 50%;
@@ -227,7 +237,7 @@
     color: #fff; font-size: 10px; padding: 4px 10px; border-radius: 6px;
   }
 
-  /* === VARIANT: theme CSS ==================================================
+  /* ─── VARIANT: theme CSS ───
      Add your palette, fonts, and bespoke chrome below. Keep the floors. */
 </style>
 </head>
@@ -328,7 +338,7 @@ import { HandLandmarker, FilesetResolver }
 
 const AUDIOKIT_VERSION = '1.0.0';
 
-// ── click-free param standard (VARIANT-POLISH #14) ─────────────────
+// ─── click-free param standard (VARIANT-POLISH #14) ──────────────────
 // Never mix ramp types on an AudioParam without cancelling first. holdParam
 // pins the param at its current (possibly mid-ramp) value so the next ramp
 // starts from where the audio actually is.
@@ -354,7 +364,7 @@ function rampLinear(param, target, t, dur = 0.05) {
   param.linearRampToValueAtTime(target, t + dur);
 }
 
-// ── shared noise buffer, memoized per AudioContext ──────────────────
+// ─── shared noise buffer, memoized per AudioContext ───────────────────
 const _noiseByCtx = new WeakMap();
 function getNoiseBuffer(ctx) {
   let buf = _noiseByCtx.get(ctx);
@@ -375,7 +385,7 @@ function noiseSource(ctx) {
   return s;
 }
 
-// ── reverb ──────────────────────────────────────────────────────────
+// ─── reverb ───────────────────────────────────────────────────────────
 // Impulse generation is pure math over provided channel arrays so it is
 // node-testable without a real AudioContext. Exponential noise tail plus a
 // short early-reflection sinusoid (donor: fireflies).
@@ -413,7 +423,7 @@ function makeReverb(ctx, opts = {}) {
   return { convolver, send, return: wetReturn };
 }
 
-// ── iOS audio unlock ────────────────────────────────────────────────
+// ─── iOS audio unlock ─────────────────────────────────────────────────
 // MUST run inside the direct user-gesture callback (overlay tap). Resuming
 // from a requestAnimationFrame loop is too late for iOS and fails silently —
 // never move this into the frame loop (handysynth-foundation/CLAUDE.md).
@@ -430,7 +440,7 @@ async function unlockAudio(audioCtx) {
   return audioCtx.state === 'running';
 }
 
-// ── resume guards (VARIANT-POLISH #11) ──────────────────────────────
+// ─── resume guards (VARIANT-POLISH #11) ───────────────────────────────
 // Re-resume a context the browser suspended (tab switch, route change,
 // interruption). Returns an unbind function for destroy().
 function bindResumeGuards(audioCtx, doc = typeof document !== 'undefined' ? document : null) {
@@ -448,7 +458,7 @@ function bindResumeGuards(audioCtx, doc = typeof document !== 'undefined' ? docu
   };
 }
 
-// ── master-bus mute (audio half of VARIANT-POLISH #6 pause) ─────────
+// ─── master-bus mute (audio half of VARIANT-POLISH #6 pause) ──────────
 // One click-free ramp silences everything, drones included — engine- and
 // voice-count-agnostic. Resume restores the INTENDED volume (the user's
 // slider value), never a hardcoded constant. The caller's setPaused(bool)
@@ -464,7 +474,7 @@ function setMasterMuted(audioCtx, masterGain, muted, intendedVolume, tau = 0.05)
 
 const MOTION_VERSION = '1.0.0';
 
-// ── One-pole (fixed-k EMA) ──────────────────────────────────────────────
+// ─── One-pole (fixed-k EMA) ───────────────────────────────────────────────
 // Canonical form of the `TIP_SMOOTH_K` idiom repeated across crystal-harp,
 // drumspace, loom, fireflies, lumen, runecatch, synesthesia (12 needs-patch
 // entries in concerns/one-euro-smoothing.md — these predate OneEuro adoption
@@ -488,7 +498,7 @@ class OnePole {
   reset() { this.prev = null; }
 }
 
-// ── OneEuro (velocity-adaptive low-pass) ────────────────────────────────
+// ─── OneEuro (velocity-adaptive low-pass) ─────────────────────────────────
 // Canonical source: finger-guns (site/handysynth/finger-guns/index.html).
 // Byte-identical body ported into augury, lumora, pulling-cliff — this is
 // that body verbatim. Time-normalized via `dt` (seconds), unlike OnePole.
@@ -515,7 +525,7 @@ class OneEuro {
   reset() { this.started = false; }
 }
 
-// ── Shortest-arc EMA for angles ─────────────────────────────────────────
+// ─── Shortest-arc EMA for angles ──────────────────────────────────────────
 // Canonical source: theremin (`smoothTwist`) for wrist-twist knob mapping.
 // Unwraps raw-minus-prev into (-π, π] via atan2(sin, cos) before EMA-ing,
 // avoiding the ±π wraparound discontinuity a naive `prev + (raw-prev)*k`
@@ -527,7 +537,7 @@ function smoothAngle(prev, raw, k = 0.18) {
   return prev + d * k;
 }
 
-// ── Velocity from position history ──────────────────────────────────────
+// ─── Velocity from position history ───────────────────────────────────────
 // Canonical source: concerns/velocity-from-history.md, live unchanged in
 // stellar-conductor (v1.8b+) and lumen. Ring-buffer of {cx, cy, t} per key;
 // velocity is displacement over the buffer's time span, in units/sec.
@@ -544,7 +554,7 @@ function velAt(buf, key) {
   return dt > 0 ? Math.hypot(b.cx - a.cx, b.cy - a.cy) / dt : 0;
 }
 
-// ── Two-hand sticky role assignment ─────────────────────────────────────
+// ─── Two-hand sticky role assignment ──────────────────────────────────────
 // Canonical source: stellar-conductor v1.8b `pickRoles` (ported from
 // pulling-cliff's earlier sticky-slot form). A label seeds a role slot
 // once; the slot then tracks by palm position with a short coast through
@@ -620,7 +630,7 @@ function createRoleTracker(opts = {}) {
 
 const ATTUNE_VERSION = '1.0.0';
 
-// ── Value coercion + clamping ────────────────────────────────────────────
+// ─── Value coercion + clamping ─────────────────────────────────────────────
 // Canonical source: pantastic/undine's `coerceTweakBool` (byte-identical
 // falsey-string handling — a hand-crafted paste payload can carry "false"/
 // "0" for a boolean key; a bare !!v would coerce those to true).
@@ -674,7 +684,7 @@ function clampTweakValue(entry, defaultValue, v) {
   return Math.min(entry.max, Math.max(entry.min, n));
 }
 
-// ── Live controller: registry + defaults → clamp/apply/persist/payload ──
+// ─── Live controller: registry + defaults → clamp/apply/persist/payload ───
 // Canonical source: pantastic's `applyTweak` / `persistTweaks` /
 // `loadPersistedTweaks` / `buildTweaksPayload` / `extractTweaksPayload` /
 // `applyTweaksPayload` / `resetTweaks`, generalized from module-level
@@ -804,7 +814,7 @@ function createTweaks(registry, defaults, opts = {}) {
   };
 }
 
-// ── Generic panel renderer ───────────────────────────────────────────────
+// ─── Generic panel renderer ────────────────────────────────────────────────
 // Canonical source: pantastic's `buildTweaksPanel` — one loop over the
 // registry builds range/checkbox rows, wires each to `applyTweak`, and adds
 // a copy/paste/reset footer. Generalized from pantastic's hand-built
@@ -921,8 +931,8 @@ function renderPanel(container, tweaks, opts = {}) {
 //  core — drop it only on core.v1.js migration, ADR 009.)
 // ════════════════════════════════════════════════════════════════════
 
-// ── handysynth.js v1.2 begin (inlined core — not an ADR 014 pin; replaced
-//    wholesale by a core.v1.js pin at shared-core migration) ──
+// ─── handysynth.js v1.2 begin (inlined core — not an ADR 014 pin; replaced
+//    wholesale by a core.v1.js pin at shared-core migration) ───
 /**
  * HandySynth Core Platform v1.2
  *
@@ -1124,7 +1134,7 @@ class HandySynth {
     });
   }
 
-  // ── Public API ───────────────────────────────────────────────
+  // ─── Public API ────────────────────────────────────────────────
 
   /**
    * Set scale by name (from SCALES) or provide a custom semitone array.
@@ -1156,7 +1166,7 @@ class HandySynth {
   get canvas()     { return this._canvas; }
   get ctx()        { return this._ctx; }
 
-  // ── Mount / Unmount ──────────────────────────────────────────
+  // ─── Mount / Unmount ───────────────────────────────────────────
 
   /**
    * Mount into a container element. Creates video + canvas,
@@ -1226,7 +1236,7 @@ class HandySynth {
     if (this.variant.onDestroy) this.variant.onDestroy();
   }
 
-  // ── Internal startup ─────────────────────────────────────────
+  // ─── Internal startup ──────────────────────────────────────────
 
   async _start(overlayEl) {
     if (this._startCalled) return;
@@ -1370,7 +1380,7 @@ class HandySynth {
     if (this._statusEl) this._statusEl.textContent = msg;
   }
 
-  // ── Frame loops ──────────────────────────────────────────────
+  // ─── Frame loops ───────────────────────────────────────────────
 
   _drawLoop() {
     if (!this._running) return;
@@ -1508,7 +1518,7 @@ class HandySynth {
     );
   }
 }
-// ── handysynth.js v1.2 end ──
+// ─── handysynth.js v1.2 end ───
 
 // ════════════════════════════════════════════════════════════════════
 //  GESTURE VOCABULARY — cookbook helpers (foundation CLAUDE.md; under the
@@ -1603,7 +1613,7 @@ let audioCtx = null, masterGain = null, analyser = null;
 let intendedVol = OPTS.masterVolume;   // POLISH-06: resume restores THIS, never a constant
 let unbindResumeGuards = null;
 
-// ── POLISH-13: toast ────────────────────────────────────────────────
+// ─── POLISH-13: toast ─────────────────────────────────────────────────
 let _toastTimer = null;
 function showToast(text) {
   toastEl.textContent = text;
@@ -1612,7 +1622,7 @@ function showToast(text) {
   _toastTimer = setTimeout(() => toastEl.classList.remove('visible'), 2000);
 }
 
-// ── POLISH-06/08: pause — setPaused is the SINGLE source of truth.
+// ─── POLISH-06/08: pause — setPaused is the SINGLE source of truth.
 // Master-bus ramp (audiokit setMasterMuted) is load-bearing: it silences
 // drones/schedulers that note-off loops never reach. onFrame early-returns
 // while paused, which freezes hand processing + the live skeleton (full
@@ -1640,7 +1650,7 @@ document.addEventListener('visibilitychange', () => {
 let lastHandsSeen = performance.now();
 const AUTO_PAUSE_DELAY = 30000;
 
-// ── POLISH-07: help wiring ──────────────────────────────────────────
+// ─── POLISH-07: help wiring ───────────────────────────────────────────
 let helpVisible = false;
 const setHelp = v => { helpVisible = v; helpOverlay.classList.toggle('visible', v); };
 document.getElementById('help-badge').addEventListener('click', () => setHelp(true));
@@ -1655,14 +1665,14 @@ document.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !e.repeat) { e.preventDefault(); setPaused(!paused); }
 });
 
-// ── POLISH-03/16: cursor particles (swap-and-pop in the hot loop) ───
+// ─── POLISH-03/16: cursor particles (swap-and-pop in the hot loop) ────
 // VARIANT: retheme color/physics to your palette — or, if your variant has
 // a bespoke cursor affordance (e.g. an aim reticle), remove this and mark
 // POLISH-03 n/a with a one-line reason (VARIANT-POLISH §3 caveat).
 const CURSOR_PARTICLES = [];
 const MAX_CURSOR = 30;
 
-// ── POLISH-04: immersive mode (mouse-idle UI auto-hide) ─────────────
+// ─── POLISH-04: immersive mode (mouse-idle UI auto-hide) ──────────────
 let lastMouseMove = performance.now();
 let uiVisible = true;
 const UI_HIDE_DELAY = 3000;
@@ -1708,7 +1718,7 @@ function tickCursorParticles(ctx) {
   }
 }
 
-// ── POLISH-01: per-key smoothing (motion.v1 OnePole) ────────────────
+// ─── POLISH-01: per-key smoothing (motion.v1 OnePole) ─────────────────
 // vol/depth are continuous — smoothed here before the variant sees them.
 // freq arrives scale-QUANTIZED from the core, so it is already stable; a
 // variant doing continuous pitch should OnePole the raw position with
@@ -1724,7 +1734,7 @@ function resetSmoothing(key) {
   if (_smooth[key]) { _smooth[key].vol.reset(); _smooth[key].depth.reset(); }
 }
 
-// ── POLISH-10: velocity sensitivity (3-frame pinch-approach delta) ──
+// ─── POLISH-10: velocity sensitivity (3-frame pinch-approach delta) ───
 const _distHist = {};
 function pushDist(key, d) {
   const h = (_distHist[key] ??= [d, d, d]);
@@ -1736,7 +1746,7 @@ function pinchVelocity(key) {
   return Math.max(0, Math.min(1, (h[0] - h[2]) / OPTS.pinchOn));
 }
 
-// ── POLISH-02: default skeleton — crisp, drawn fresh every frame ────
+// ─── POLISH-02: default skeleton — crisp, drawn fresh every frame ─────
 // VARIANT: replace with your own hand rendering if desired; keep it
 // per-frame (no accumulation) so it never ghosts.
 function drawSkeleton(ctx, W, H, hands) {
@@ -1870,7 +1880,7 @@ const variant = {
   onResize({ W, H }) { variantResize({ W, H }); },
 };
 
-// ── controls ────────────────────────────────────────────────────────
+// ─── controls ─────────────────────────────────────────────────────────
 Object.keys(SCALES).forEach(name => {
   const opt = document.createElement('option');
   opt.value = name; opt.textContent = name.replace('_', ' ');
@@ -1888,12 +1898,12 @@ volumeSlider.addEventListener('input', () => {
   if (!paused) hs.setVolume(intendedVol);   // guard: never un-mutes a paused bus
 });
 
-// ── tweaks panel mount (attune.v1) ──────────────────────────────────
+// ─── tweaks panel mount (attune.v1) ───────────────────────────────────
 tweaks.load();   // safe pre-init: values only; side effects re-applied in onInit
 renderPanel(tweaksPanel, tweaks, { title: `${VARIANT_NAME} Tweaks` });
 tweaksGear.addEventListener('click', () => tweaksPanel.classList.toggle('visible'));
 
-// ── boot ────────────────────────────────────────────────────────────
+// ─── boot ─────────────────────────────────────────────────────────────
 const hs = new HandySynth({ variant, options: OPTS });
 
 hs.mount(container, {

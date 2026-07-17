@@ -587,6 +587,26 @@ Use these instead of re-deriving per variant. Smooth twist with shortest-arc EMA
 
 ---
 
+## Banner Section Grammar (required)
+
+Variants are single-file HTML apps (2k–5.6k lines). Agents navigate them by grepping banner comments, not by reading the whole file. Every variant — starting from `_template/` or upgraded in place — must carry conforming banners.
+
+**Grammar:**
+- JS major sections: `// ─── section name ───` (box-drawing dash, U+2500). Older files may still use `// ── name ──` or `// === name ===` — leave those in place, but don't write new banners that way.
+- JS sub-sections (nested inside a major section): `// --- name ---` (plain hyphens).
+- CSS blocks: `/* ─── name ─── */`.
+
+**Derive the section map with a grep, not a maintained index:**
+```
+grep -nE '─── |=== |── ' index.html
+```
+
+**Pinned/inlined shared modules** carry the pin in their banner: current copies use `// @pin <module>.v<N>.js <version> begin` / `... end` markers (ADR 014, `tools/pin.py`); pre-ADR-014 inlines are labeled `(pinned, inlined per ADR 009)`. Either form signals the same thing — canonical source lives in the foundation, don't treat this in-file copy as the source of truth.
+
+**No line-numbered table of contents.** Section order plus grep IS the contract — a maintained TOC comment (`// audio setup: line 340`) drifts the moment code above it changes. Don't add one.
+
+---
+
 ## Retrofit Checklist (Existing Variant Version Bump)
 
 When upgrading an existing variant, apply each item below. Check off as implemented and tested.
