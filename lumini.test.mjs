@@ -6,7 +6,10 @@ import {
   VEL_TO_DELTA, splatMomentum, hubConfig, resolveSplatRadius,
   circleSDF, containVelocity, STOCK_IDLE_EMITTERS, resolveIdleEmitters,
   idleEmitterTick,
+  packVel, unpackVel, decodeGrid, bilinear, shouldRefresh, resolveSampleOpts,
+  resolveMountConfig, SAMPLE_VEL_LIMIT,
 } from './lumini.js';
+import { readFileSync } from 'node:fs';
 
 test('version constant exported', () => {
   assert.match(LUMINI_VERSION, /^\d+\.\d+\.\d+$/);
@@ -207,4 +210,95 @@ test('containVelocity: wall band ramps — half-depth outward half-removed', () 
   // d = -feather/2 → wall factor 0.5 → outward halved
   const v = containVelocity(0, 0.4, -0.025, 0, 1, 0.05);
   assert.ok(Math.abs(v.vy - 0.2) < 1e-9, `expected 0.2, got ${v.vy}`);
+});
+
+// ---- v0.6.0 low-res readback ------------------------------------------------
+
+test('version is 0.6.0', () => { assert.equal(LUMINI_VERSION, '0.6.0'); });
+
+test('packVel/unpackVel: exact zero, round trip, limits, saturation', () => {
+  const z = unpackVel(...packVel(0, 0, 0));
+  assert.equal(z.vx, 0); assert.equal(z.vy, 0); assert.equal(z.dye, 0);
+  const tol = SAMPLE_VEL_LIMIT / 2047; // one 12-bit step
+  for (const [x, y] of [[1, -1], [37.5, -412.25], [-999, 1000], [0.4, -0.4]]) {
+    const u = unpackVel(...packVel(x, y, 0.5));
+    assert.ok(Math.abs(u.vx - x) <= tol, `vx ${x} -> ${u.vx}`);
+    assert.ok(Math.abs(u.vy - y) <= tol, `vy ${y} -> ${u.vy}`);
+    assert.ok(Math.abs(u.dye - 0.5) <= 1 / 255);
+  }
+  const hi = unpackVel(...packVel(SAMPLE_VEL_LIMIT, -SAMPLE_VEL_LIMIT, 1));
+  assert.equal(hi.vx, SAMPLE_VEL_LIMIT); assert.equal(hi.vy, -SAMPLE_VEL_LIMIT); assert.equal(hi.dye, 1);
+  const sat = unpackVel(...packVel(1e9, -1e9, 7));
+  assert.equal(sat.vx, SAMPLE_VEL_LIMIT); assert.equal(sat.vy, -SAMPLE_VEL_LIMIT); assert.equal(sat.dye, 1);
+  for (const b of packVel(1e9, -1e9, -3)) assert.ok(b >= 0 && b <= 255 && Number.isInteger(b));
+});
+
+test('decodeGrid flips rows once and negates y once', () => {
+  const n = 2, bytes = new Uint8Array(n * n * 4);
+  for (let c = 0; c < 4; c++) bytes.set(packVel(0, 0, 0), c * 4);
+  // GL row 0 (bottom): cell0 has sim v=(+512,+512), dye 1
+  bytes.set(packVel(512, 512, 1), 0);
+  const vx = new Float32Array(4), vy = new Float32Array(4), dye = new Float32Array(4);
+  decodeGrid(bytes, n, 2, 3, vx, vy, dye);
+  // lands on the BOTTOM row (index n-1 = 1) col 0 -> flat index 2
+  assert.ok(Math.abs(vx[2] - 512 * 2) < 1);
+  assert.ok(Math.abs(vy[2] + 512 * 3) < 1.5); // +v (GL up) -> negative px/s (screen y down)
+  assert.equal(dye[2], 1);
+  assert.equal(vx[0], 0); assert.equal(dye[0], 0);
+});
+
+test('bilinear: corners, centre, edge clamp', () => {
+  const g = new Float32Array([0, 10, 20, 30]); // 2x2
+  assert.equal(bilinear(g, 2, 2, 0, 0), 0);
+  assert.equal(bilinear(g, 2, 2, 1, 0), 10);
+  assert.equal(bilinear(g, 2, 2, 0, 1), 20);
+  assert.equal(bilinear(g, 2, 2, 1, 1), 30);
+  assert.equal(bilinear(g, 2, 2, 0.5, 0.5), 15);
+  assert.equal(bilinear(g, 2, 2, -5, -5), 0);   // clamp
+  assert.equal(bilinear(g, 2, 2, 9, 9), 30);
+  assert.equal(bilinear(g, 2, 2, 0.25, 0.25), 0); // exactly on cell centre
+  assert.equal(bilinear(new Float32Array([7]), 1, 1, 0.3, 0.9), 7);
+});
+
+test('shouldRefresh cadence', () => {
+  const hits = [];
+  for (let f = 0; f < 13; f++) if (shouldRefresh(f, 4)) hits.push(f);
+  assert.deepEqual(hits, [0, 4, 8, 12]);
+  assert.ok(shouldRefresh(3, 1));
+  assert.ok(shouldRefresh(3, 0));
+});
+
+test('sample opts defaults and clamping', () => {
+  assert.deepEqual(resolveSampleOpts({}), { grid: 32, every: 8, mode: 'auto' });
+  assert.deepEqual(resolveSampleOpts({ sampleGrid: 16, sampleEvery: 8, sampleMode: 'sync' }),
+    { grid: 16, every: 8, mode: 'sync' });
+  assert.equal(resolveSampleOpts({ sampleGrid: 9999 }).grid, 128);
+  assert.equal(resolveSampleOpts({ sampleMode: 'bogus' }).mode, 'auto');
+});
+
+test('byte-identical defaults: mount config equals v0.5.0 and ignores sample opts', () => {
+  for (const name of [undefined, 'classic', 'ember', 'mellow']) {
+    const v05 = { ...(PRESETS[name] || PRESETS.classic), PAUSED: false };
+    assert.deepEqual(resolveMountConfig({ preset: name }), v05);
+    assert.deepEqual(resolveMountConfig({ preset: name, sampleGrid: 64, sampleEvery: 2, sampleMode: 'sync' }), v05);
+  }
+  assert.deepEqual(resolveMountConfig(), { ...PRESETS.classic, PAUSED: false });
+});
+
+test('source: frame step makes no sample-pass call unless sampling was requested', () => {
+  const src = readFileSync(new URL('./lumini.js', import.meta.url), 'utf8');
+  assert.match(src, /let sampler = null;/);
+  const upd = src.slice(src.indexOf('function update ()'), src.indexOf('function calcDeltaTime'));
+  const calls = upd.split('\n').filter((l) => /sampler\./.test(l));
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /^\s*if \(sampler\) sampler\.tick\(/);
+  // sampler is only ever assigned inside enableSampler
+  const assigns = src.split('\n').filter((l) => /\bsampler\s*=[^=]/.test(l) && !/let sampler/.test(l));
+  assert.ok(assigns.every((l) => /createSampler|null/.test(l)), assigns.join('|'));
+  // the pack shader/program is created only inside createSampler
+  const start = src.indexOf('function createSampler');
+  const end = src.indexOf('function enableSampler');
+  const first = src.indexOf('SAMPLE_PACK_SHADER');
+  const last = src.lastIndexOf('SAMPLE_PACK_SHADER');
+  assert.ok(first > start && last < end);
 });

@@ -59,11 +59,40 @@
     if (lum) lum.destroy();
     lum = Lumini.mount(stage, {
       preset: 'classic', layer,
+      ...(new URLSearchParams(location.search).get('sample') === 'sync' ? { sampleMode: 'sync' } : {}),
       ...(CONTAIN ? { containment: { x: 0.5, y: 0.5, r: 0.42, feather: 0.02 } } : {}),
     });
     layerBtn.textContent = 'layer: ' + layer;
   }
   mountLumini();
+
+  // v0.6.0 readback timing readout (?sample): mean / p95 CPU ms per sample over
+  // a rolling 600 samples. Stats also on window.__luminiSampleStats.
+  if (new URLSearchParams(location.search).has('sample')) {
+    const out = document.createElement('div');
+    out.style.cssText = 'position:fixed;left:8px;bottom:8px;font:12px monospace;color:#fff;background:#0008;padding:4px 8px;z-index:9;pointer-events:none';
+    document.body.appendChild(out);
+    const ring = [];
+    let seen = 0;
+    window.__luminiSampleStats = { n: 0, meanMs: 0, p95Ms: 0, mode: '', total: 0 };
+    const pump = () => {
+      requestAnimationFrame(pump);
+      lum.sampleVelocity(); // first call lazily allocates the sampler; harmless after
+      const st = lum.sampleStats;
+      if (!st) return;
+      if (st.count !== seen) {
+        seen = st.count;
+        ring.push(st.lastMs);
+        if (ring.length > 600) ring.shift();
+        const sorted = ring.slice().sort((a, b) => a - b);
+        const mean = ring.reduce((a, b) => a + b, 0) / ring.length;
+        const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+        window.__luminiSampleStats = { n: ring.length, meanMs: mean, p95Ms: p95, mode: st.mode, total: st.count, submitMs: st.submitMs, retrieveMs: st.retrieveMs };
+        out.textContent = `readback ${st.mode} · mean ${mean.toFixed(3)} ms · p95 ${p95.toFixed(3)} ms · n ${ring.length}`;
+      }
+    };
+    pump();
+  }
 
   layerBtn.addEventListener('click', () => {
     layer = layer === 'under' ? 'over' : 'under';

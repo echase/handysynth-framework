@@ -1,5 +1,35 @@
 # Lumini — Changelog
 
+## v0.6.0 — 2026-12-18
+
+Low-res velocity/dye readback for hosts that need game physics against the
+fluid (Shatterflow). Additive API; every default is v0.5.0-identical. A caller
+that never calls `sample*` allocates, compiles and renders nothing extra.
+
+- `opts.sampleGrid` (32), `opts.sampleEvery` (8), `opts.sampleMode`
+  (`'auto'` | `'sync'`): readback grid size, refresh cadence in frames, and
+  whether WebGL2 may use the async path.
+- `lum.sampleVelocity()` -> `{ w, h, vx, vy, age }`: Float32Array grids, row 0
+  = top, screen-space px/s (y down), `age` = frames since capture
+  (`Infinity` before the first readback lands).
+- `lum.sampleDye(x, y)` -> 0..1 and `lum.sampleVelocityAt(x, y)` ->
+  `{ vx, vy }`: bilinear, x/y in CSS px relative to the canvas top-left.
+- `lum.sampleStats` -> `{ count, lastMs, mode }` for timing readouts
+  (CPU-side submit + retrieve + decode per sample).
+- Lazy: the first `sample*` call creates the sampler; after that one pack pass
+  (4 LINEAR taps per cell, RGBA8: 12+12+8 bits) runs every `sampleEvery`
+  frames between the sim step and render. WebGL2 `auto`: one STREAM_READ PBO +
+  `fenceSync` polled with `clientWaitSync(sync, 0, 0)`, overlapping submissions
+  skipped, previous grid kept until the new one lands, in-flight reads dropped
+  on resize/context loss, all GL state restored. WebGL1 / `'sync'`:
+  `readPixels`.
+- New pure exports: `packVel`, `unpackVel`, `decodeGrid`, `bilinear`,
+  `shouldRefresh`, `resolveSampleOpts`, `resolveMountConfig` (the latter
+  extracted from `mount()` with no behaviour change), `SAMPLE_VEL_LIMIT`.
+- `lumini-demo.html?sample` shows mean / p95 readback ms over a rolling 600
+  samples and exposes `window.__luminiSampleStats`.
+- Readback measurement (Chrome 1280×800 headed, M1, 32×32, async PBO, 600 samples under continuous stirring): mean 1.89 ms, p95 4.0 ms per sample (submit 0.2 ms, retrieve ~1.2 ms); 60 fps held. Above the ~1 ms budget, so the default `sampleEvery` is 8 (spec §2 fallback). Safari number pending the Shatterflow Phase 0 probe.
+
 ## v0.5.0 — 2026-07-25
 
 Upstreams the pulling-cliff v0.12b field fork (a locally-modified inlined

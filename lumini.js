@@ -23,6 +23,17 @@
  *                      config (SPLAT_FORCE 4500, BLOOM_THRESHOLD 0.7). Any
  *                      opt above still overrides the preset's value.
  *
+ * v0.6.0 low-res readback (additive; nothing is allocated until first use):
+ *   opts.sampleGrid    cells per side of the readback grid. Default 32.
+ *   opts.sampleEvery   refresh the grid every N frames. Default 8 (P1 measurement: ~1.9 ms per sample in Chrome M1).
+ *   opts.sampleMode    'auto' (async PBO+fence on WebGL2) | 'sync'. Default 'auto'.
+ *   lum.sampleVelocity()        -> { w, h, vx, vy, age }  (Float32Array grids,
+ *                                  row-major, row 0 = TOP; px/s, y down; age =
+ *                                  frames since capture, Infinity before first)
+ *   lum.sampleDye(x, y)         -> 0..1, bilinear
+ *   lum.sampleVelocityAt(x, y)  -> { vx, vy } px/s, bilinear
+ *   Coordinates x, y are CSS px relative to the canvas top-left (y down).
+ *
  * Single-file variants inline a pinned copy (ADR 009): record the pin in the
  * variant changelog heading, e.g. `(lumini v0.2.0)`.
  *
@@ -30,9 +41,97 @@
  * Lumora v0.35b. MacCormack advection dropped in v1.
  */
 
-export const LUMINI_VERSION = '0.5.0';
+export const LUMINI_VERSION = '0.6.0';
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+// ---------------------------------------------------------------------------
+// v0.6.0 low-res readback — pure helpers (no GL; unit-tested in node)
+// ---------------------------------------------------------------------------
+
+/** Velocity clamp of the readback codec, in sim units (velocity-texture texels/s). */
+export const SAMPLE_VEL_LIMIT = 1024;
+
+const _q12 = (v, limit) =>
+  Math.floor(2048 + Math.max(-1, Math.min(1, v / limit)) * 2047 + 0.5);
+
+/**
+ * 12+12+8 pack of one cell into 4 bytes [R,G,B,A]:
+ * R = vx hi8, G = vy hi8, B = (vx lo4)<<4 | (vy lo4), A = dye*255.
+ * q = 2048 + round(clamp(v/limit,-1,1)*2047) (so 0 packs exactly to 2048).
+ * Mirrors the GLSL in the sample pack pass.
+ */
+export function packVel(vx, vy, dye = 0, limit = SAMPLE_VEL_LIMIT) {
+  const qx = _q12(vx, limit), qy = _q12(vy, limit);
+  return [qx >> 4, qy >> 4, ((qx & 15) << 4) | (qy & 15),
+    Math.round(clamp01(dye) * 255)];
+}
+
+/** Inverse of packVel → { vx, vy, dye } (sim units; dye 0..1). */
+export function unpackVel(r, g, b, a, limit = SAMPLE_VEL_LIMIT) {
+  const qx = (r << 4) | (b >> 4), qy = (g << 4) | (b & 15);
+  return {
+    vx: (qx - 2048) / 2047 * limit,
+    vy: (qy - 2048) / 2047 * limit,
+    dye: a / 255,
+  };
+}
+
+/**
+ * Decode a row-major RGBA8 readback (GL row 0 = bottom) into top-first
+ * Float32Array grids. Rows are flipped once and the y axis negated once.
+ * `sx`/`sy` scale sim units to screen px/s (css px per velocity texel).
+ */
+export function decodeGrid(bytes, n, sx, sy, outVx, outVy, outDye, limit = SAMPLE_VEL_LIMIT) {
+  for (let jGL = 0; jGL < n; jGL++) {
+    const row = (n - 1 - jGL) * n;
+    for (let i = 0; i < n; i++) {
+      const k = (jGL * n + i) * 4;
+      const qx = (bytes[k] << 4) | (bytes[k + 2] >> 4);
+      const qy = (bytes[k + 1] << 4) | (bytes[k + 2] & 15);
+      outVx[row + i] = (qx - 2048) / 2047 * limit * sx;
+      outVy[row + i] = -((qy - 2048) / 2047 * limit) * sy;
+      outDye[row + i] = bytes[k + 3] / 255;
+    }
+  }
+}
+
+/**
+ * Bilinear lookup in a w×h row-major grid. (u, v) are normalized 0..1 over the
+ * full extent (u left→right, v top→bottom); cell centres sit at (i+0.5)/w.
+ * Out-of-range coordinates clamp to the edge cell.
+ */
+export function bilinear(arr, w, h, u, v) {
+  const fx = Math.max(0, Math.min(w - 1, u * w - 0.5));
+  const fy = Math.max(0, Math.min(h - 1, v * h - 0.5));
+  const x0 = Math.floor(fx), y0 = Math.floor(fy);
+  const x1 = Math.min(x0 + 1, w - 1), y1 = Math.min(y0 + 1, h - 1);
+  const tx = fx - x0, ty = fy - y0;
+  const top = arr[y0 * w + x0] * (1 - tx) + arr[y0 * w + x1] * tx;
+  const bot = arr[y1 * w + x0] * (1 - tx) + arr[y1 * w + x1] * tx;
+  return top * (1 - ty) + bot * ty;
+}
+
+/** True on frames where the readback pass should run (every `every` frames, incl. frame 0). */
+export function shouldRefresh(frame, every) {
+  return every <= 1 || frame % every === 0;
+}
+
+/** Resolve the sample* mount opts (defaults: grid 32, every 4, mode 'auto'). */
+export function resolveSampleOpts(opts = {}) {
+  const grid = Math.max(4, Math.min(128, Math.floor(opts.sampleGrid ?? 32)));
+  const every = Math.max(1, Math.floor(opts.sampleEvery ?? 8));
+  return { grid, every, mode: opts.sampleMode === 'sync' ? 'sync' : 'auto' };
+}
+
+/**
+ * Pure mount config resolver (extracted from mount() unchanged in v0.6.0).
+ * Never reads sample* opts — sampling can't alter the GL config.
+ */
+export function resolveMountConfig(opts = {}) {
+  const preset = PRESETS[opts.preset] || PRESETS.classic;
+  return { ...preset, PAUSED: false };
+}
 
 export class OneEuro {
   constructor(mincutoff = 1.0, beta = 0.007, dcutoff = 1.0) {
@@ -243,6 +342,7 @@ const DEFAULT_ENGINE_CONFIG = Object.freeze({
 
 function createFluid(canvas, config) {
   config = { ...DEFAULT_ENGINE_CONFIG, ...config };
+  let sampler = null; // v0.6.0 lazy readback; stays null unless sample* is called
 
   // clientWidth/Height are synchronous layout reads; polling them every frame
   // forces layout whenever anything dirtied styles. ResizeObserver updates the
@@ -1100,6 +1200,7 @@ const gradienSubtractProgram = new Program(baseVertexShader, gradientSubtractSha
 const displayMaterial = new Material(baseVertexShader, displayShaderSource);
 
 function initFramebuffers () {
+    if (sampler) sampler.invalidate();
     let simRes = getResolution(config.SIM_RESOLUTION);
     let dyeRes = getResolution(config.DYE_RESOLUTION);
 
@@ -1312,6 +1413,184 @@ function updateKeywords () {
 updateKeywords();
 initFramebuffers();
 
+
+// ---- v0.6.0: lazy low-res readback (sampleVelocity / sampleDye) ----------
+// Only ever created by enableSampler(), i.e. after the first sample* call.
+// One RGBA8 pixel per cell (see packVel). WebGL2: one STREAM_READ PBO + fence
+// polled with clientWaitSync(sync,0,0); WebGL1 / sampleMode:'sync': readPixels.
+function createSampler (so) {
+    const N = so.grid;
+    const isGL2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
+    const useAsync = isGL2 && so.mode !== 'sync';
+    const bytes = new Uint8Array(N * N * 4);
+    const state = {
+        w: N, h: N,
+        vx: new Float32Array(N * N), vy: new Float32Array(N * N), dye: new Float32Array(N * N),
+        get cssW () { return _canvasSize.w; },
+        get cssH () { return _canvasSize.h; },
+        get age () { return capFrame < 0 ? Infinity : frame - capFrame; }
+    };
+    const stats = { count: 0, lastMs: 0, mode: useAsync ? 'async' : 'sync' };
+    let frame = 0, capFrame = -1, gen = 0, accum = 0, lost = false;
+    let pending = null, pbo = null, target = null;
+
+    const SAMPLE_PACK_SHADER = compileShader(gl.FRAGMENT_SHADER, `
+        precision highp float;
+        precision highp sampler2D;
+        varying vec2 vUv;
+        uniform sampler2D uVelocity;
+        uniform sampler2D uDye;
+        uniform vec2 velTap;
+        uniform vec2 dyeTap;
+        uniform float limit;
+        void main () {
+            vec2 v = vec2(0.0);
+            float d = 0.0;
+            for (int i = 0; i < 4; i++) {
+                vec2 o = vec2((i < 2) ? -0.25 : 0.25, (i == 0 || i == 2) ? -0.25 : 0.25);
+                v += texture2D(uVelocity, vUv + o * velTap).xy;
+                vec3 c = texture2D(uDye, vUv + o * dyeTap).rgb;
+                d += clamp(max(c.r, max(c.g, c.b)), 0.0, 1.0);
+            }
+            v *= 0.25; d *= 0.25;
+            vec2 q = floor(2048.0 + clamp(v / limit, -1.0, 1.0) * 2047.0 + 0.5);
+            vec2 hi = floor(q / 16.0);
+            vec2 lo = q - hi * 16.0;
+            gl_FragColor = vec4(hi.x / 255.0, hi.y / 255.0, (lo.x * 16.0 + lo.y) / 255.0, d);
+        }`);
+    const program = new Program(baseVertexShader, SAMPLE_PACK_SHADER);
+
+    const onLost = () => { lost = true; pending = null; };
+    canvas.addEventListener('webglcontextlost', onLost);
+
+    function decode (meta) {
+        decodeGrid(bytes, N, meta.sx, meta.sy, state.vx, state.vy, state.dye);
+        capFrame = meta.frame;
+    }
+
+    function finish (meta, t0) {
+        stats.retrieveMs = performance.now() - t0;
+        accum += stats.retrieveMs;
+        stats.lastMs = accum; stats.count++; accum = 0;
+        capFrame = meta.frame;
+    }
+
+    function pass () {
+        // Save every piece of GL state the pass touches, restore after.
+        const prevFbo = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+        const vp = gl.getParameter(gl.VIEWPORT);
+        const blend = gl.isEnabled(gl.BLEND), dither = gl.isEnabled(gl.DITHER);
+        const prog = gl.getParameter(gl.CURRENT_PROGRAM);
+        const prevActive = gl.getParameter(gl.ACTIVE_TEXTURE);
+        gl.activeTexture(gl.TEXTURE0); const tex0 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        gl.activeTexture(gl.TEXTURE1); const tex1 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        const prevPack = isGL2 ? gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING) : null;
+
+        gl.disable(gl.BLEND);
+        gl.disable(gl.DITHER);
+        if (!target) {
+            target = createFBO(N, N, isGL2 ? gl.RGBA8 : gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
+            if (useAsync) {
+                pbo = gl.createBuffer();
+                gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+                gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes.byteLength, gl.STREAM_READ);
+                gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+            }
+        }
+        program.bind();
+        gl.uniform2f(program.uniforms.texelSize, 0.0, 0.0);
+        gl.uniform2f(program.uniforms.velTap, velocity.texelSizeX, velocity.texelSizeY);
+        gl.uniform2f(program.uniforms.dyeTap, dye.texelSizeX, dye.texelSizeY);
+        gl.uniform1f(program.uniforms.limit, SAMPLE_VEL_LIMIT);
+        gl.uniform1i(program.uniforms.uVelocity, velocity.read.attach(0));
+        gl.uniform1i(program.uniforms.uDye, dye.read.attach(1));
+        blit(target);
+
+        const meta = {
+            gen, frame,
+            sx: _canvasSize.w / velocity.width,
+            sy: _canvasSize.h / velocity.height
+        };
+        let sync = null;
+        if (useAsync) {
+            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+            gl.readPixels(0, 0, N, N, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+            sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+            gl.flush();
+        } else {
+            gl.readPixels(0, 0, N, N, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+        }
+
+        if (isGL2) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, prevPack);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex1);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex0);
+        gl.activeTexture(prevActive);
+        gl.useProgram(prog);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
+        gl.viewport(vp[0], vp[1], vp[2], vp[3]);
+        if (blend) gl.enable(gl.BLEND);
+        if (dither) gl.enable(gl.DITHER);
+        return { meta, sync };
+    }
+
+    function poll () {
+        if (!pending) return;
+        const t0 = performance.now();
+        if (pending.meta.gen !== gen) { gl.deleteSync(pending.sync); pending = null; return; }
+        const st = gl.clientWaitSync(pending.sync, 0, 0);
+        if (st === gl.TIMEOUT_EXPIRED) return; // not ready: keep the previous grid
+        const meta = pending.meta;
+        const ok = st !== gl.WAIT_FAILED;
+        gl.deleteSync(pending.sync);
+        pending = null;
+        if (!ok) return;
+        const prevPack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, bytes);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, prevPack);
+        decode(meta);
+        finish(meta, t0);
+    }
+
+    return {
+        state, stats,
+        tick (running) {
+            if (lost) return;
+            if (useAsync) poll();
+            if (running && !pending && shouldRefresh(frame, so.every)
+                && canvas.width > 0 && canvas.height > 0) {
+                const t0 = performance.now();
+                const r = pass();
+                if (useAsync) {
+                    pending = r;
+                    accum = stats.submitMs = performance.now() - t0;
+                } else {
+                    decode(r.meta);
+                    accum = 0;
+                    finish(r.meta, t0);
+                }
+            }
+            frame++;
+        },
+        invalidate () { gen++; }, // resize / FBO rebuild: drop any in-flight readback
+        dispose () {
+            canvas.removeEventListener('webglcontextlost', onLost);
+            if (lost) return;
+            if (pending) gl.deleteSync(pending.sync);
+            pending = null;
+            if (pbo) gl.deleteBuffer(pbo);
+            if (target) disposeFBO(target);
+            gl.deleteProgram(program.program);
+        }
+    };
+}
+
+function enableSampler (so) {
+    if (!sampler) sampler = createSampler(so);
+    return sampler;
+}
+
 let lastUpdateTime = performance.now();
 let colorUpdateTimer = 0.0;
 let simMs = 0;
@@ -1329,6 +1608,7 @@ function update () {
         step(dt);
         renderDirty = true;
     }
+    if (sampler) sampler.tick(!config.PAUSED);
     if (renderDirty) {
         render(null);
         if (config.PAUSED) renderDirty = false; // static field drawn once; sleep until new input
@@ -1714,6 +1994,9 @@ function hashCode (s) {
       }
     },
     tick: update,
+    enableSampler,
+    getSampler: () => sampler,
+    disposeSampler () { if (sampler) { sampler.dispose(); sampler = null; } },
     simMs: () => simMs,
     gl,
     config,
@@ -1723,7 +2006,7 @@ function hashCode (s) {
 export const Lumini = {
   mount(container, opts = {}) {
     const preset = PRESETS[opts.preset] || PRESETS.classic;
-    const config = { ...preset, PAUSED: false };
+    const config = resolveMountConfig(opts);
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     const canvas = document.createElement('canvas');
@@ -1771,6 +2054,11 @@ export const Lumini = {
     const emitters = resolveIdleEmitters(idleEmitterCount, idleEmitterPool).map((e) => ({ ...e }));
     const idleEmitterGain = preset.idleEmitterGain || { vx: 0.18, vy: 0.15 };
     const idleEmitterHeat = preset.idleEmitterHeat ?? 0.15;
+
+    // v0.6.0 readback config. Resolved here, but nothing is allocated until the
+    // first sample* call (fluid.enableSampler).
+    const sampleOpts = resolveSampleOpts(opts);
+    const sampleState = () => fluid.enableSampler(sampleOpts).state;
 
     let raf = 0;
 
@@ -1838,12 +2126,38 @@ export const Lumini = {
       pause,
       resume,
       setContainment(c) { fluid.setContainment(c); },
+      /**
+       * Low-res velocity grid (v0.6.0). Screen space: px/s, y down, row 0 =
+       * top, cells cover the canvas. `age` = frames since capture (Infinity
+       * until the first readback lands). Arrays are reused between refreshes:
+       * read, don't mutate or retain across frames. First call allocates.
+       */
+      sampleVelocity() {
+        const s = sampleState();
+        return { w: s.w, h: s.h, vx: s.vx, vy: s.vy, age: s.age };
+      },
+      /** Dye intensity 0..1, bilinear. x, y in CSS px relative to the canvas top-left. */
+      sampleDye(x, y) {
+        const s = sampleState();
+        if (!(s.cssW > 0 && s.cssH > 0)) return 0;
+        return bilinear(s.dye, s.w, s.h, x / s.cssW, y / s.cssH);
+      },
+      /** Bilinear velocity { vx, vy } in px/s (y down) at x, y in CSS px relative to the canvas top-left. */
+      sampleVelocityAt(x, y) {
+        const s = sampleState();
+        if (!(s.cssW > 0 && s.cssH > 0)) return { vx: 0, vy: 0 };
+        const u = x / s.cssW, v = y / s.cssH;
+        return { vx: bilinear(s.vx, s.w, s.h, u, v), vy: bilinear(s.vy, s.w, s.h, u, v) };
+      },
+      /** { count, lastMs, mode } CPU-side submit+retrieve+decode cost of the last completed sample, or null if sampling never started. */
+      get sampleStats() { const sm = fluid.getSampler(); return sm ? sm.stats : null; },
       splat(x, y, dx, dy, color, radius) {
         lastInput = performance.now();
         queue.push({ x, y, dx, dy, color: color || heatColor(0.5, heatRampCap), radius });
       },
       destroy() {
         cancelAnimationFrame(raf); ro.disconnect();
+        fluid.disposeSampler();
         document.removeEventListener('visibilitychange', onVisibilityChange);
         // Intentional teardown: silence the context-lost path first. Without
         // this, loseContext() below fires 'webglcontextlost' and the host's
