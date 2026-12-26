@@ -1,6 +1,6 @@
 # Concern Status — rollup board
 
-**Generated from the `status:` frontmatter in each `concerns/<id>.md`. Do not hand-edit.**
+**Rollup of the `status:` frontmatter in each `concerns/<id>.md`, updated by hand until a generator exists. If a cell disagrees with its concern file, the file wins.**
 Last regenerated: 2026-06-20 (second sweep — 18 HandySynth instrument variants × 4 concerns; 4 new variants classified against live files; lumen velocity reconciled map↔file)
 Manual update 2026-07-10: stellar-conductor v1.8b closed two-hand-role-stability (sticky-slot `pickRoles`) and reconciled velocity-from-history to the canonical `pushPos`/`velAt` helper. No generator script exists in-repo; cells hand-edited to match the concern-file frontmatter.
 Manual update 2026-07-10 (b): augury v2.7 closed one-euro-smoothing (per-key x/y OneEuro pairs; de-minified at v2.6 so minified-anchor caveat is gone). Also reconciled the stale pulling-cliff one-euro cell to the concern file's applied@v0.8b (2026-07-05 sweep).
@@ -27,7 +27,7 @@ Manual update 2026-07-31: new concern `start-listener-rearm.md` — a failed sta
 
 Rows = concerns, columns = variants. Cells: `✓vN` applied · `def` deferred · `n/a` · `▲` needs-patch · `?` unknown.
 
-**Pull check:** find your variant's column, scan for `def` / `▲` / `?`. None of those = caught up, proceed.
+**Pull check:** find your variant's column, scan for `def` / `▲` / `?`. None of those = caught up, but only if the variant has a column. No column or no entry = never classified; check the concern files.
 
 One-liner (open rows for a given variant):
 
