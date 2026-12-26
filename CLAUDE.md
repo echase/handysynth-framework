@@ -156,8 +156,8 @@ The audio graph topology is up to you. The core provides `masterGain` → `analy
 
 ## Pyrefey Variant Details
 
-- 4 per-finger voices: Sigil (saw lead), Ember (pad), Crystal (bells), Howl (FM)
-- Z-axis drives filter cutoff (`d^1.5`), resonance (`d^2`), reverb send (`d^1.3`), and FM depth
+- 8 voices, loadable on any finger: Sigil, Ember, Crystal, Howl, Xylo, Steel, Flute, Gong, plus the Quartet preset (loads four at once)
+- Z-axis drives filter cutoff (linear), resonance (`d^1.5`), reverb send (`d^1.3`, also scaled by hand height), and FM depth
 - 6 particle systems: bg embers, fire trails, bursts, rune glyphs, smoke, ripples
 - Sacred geometry mandala pulsing with FFT energy
 - Convergence arc between wrists when both hands present

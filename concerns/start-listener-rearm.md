@@ -7,6 +7,7 @@ detection: `grep -n "once: *true" <variant>/index.html` near the start-overlay l
 applicability: Every variant — all share the click-to-start AudioContext gesture gate. The WebGL half applies only to variants mounting a GL layer (lumini consumers).
 status:
   pantastic: applied@v0.9b
+  pyrefey-original: applied@v3.6
 ---
 
 ## Canonical pattern (from pantastic v0.9b)
